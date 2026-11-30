@@ -26,6 +26,8 @@ type HookStatus struct {
 	// AgentPID is the agent process that fired the hook, or 0 when the status file
 	// predates the field. See StatusFile.AgentPID.
 	AgentPID int
+	// FrontPID: see StatusFile.FrontPID.
+	FrontPID int
 	// Reason is SessionEnd's own reason ("clear", "logout", "prompt_input_exit",
 	// "other"), empty on every other event. See StatusFile.Reason.
 	Reason string
@@ -219,6 +221,7 @@ func (w *HookWatcher) processFile(filePath string) {
 		UserPrompt:      sf.UserPrompt,
 		PromptCount:     sf.PromptCount,
 		AgentPID:        sf.AgentPID,
+		FrontPID:        sf.FrontPID,
 		Reason:          sf.Reason,
 		PromptSessionID: sf.PromptSessionID,
 	}

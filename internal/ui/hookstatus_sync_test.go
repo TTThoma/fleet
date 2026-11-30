@@ -82,6 +82,44 @@ func TestSyncHookStatusesPropagatesAgentPID(t *testing.T) {
 	}
 }
 
+// The same trap for front_pid: without it a conversation that moved to a
+// background job is rejected as a nested agent.
+func TestSyncHookStatusesPropagatesFrontPID(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const instanceID = "inst-front"
+	if err := hooks.WriteStatusFile(hooks.GetHooksDir(), instanceID, &hooks.StatusFile{
+		Status: "running", SessionID: "job-conv", Event: "UserPromptSubmit",
+		Timestamp: time.Now().Unix(), AgentPID: os.Getppid(), FrontPID: os.Getpid(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := hooks.NewHookWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go w.Start()
+	t.Cleanup(w.Stop)
+	for range 200 {
+		if w.GetStatus(instanceID) != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	db, err := session.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	s := &session.Session{ID: instanceID, ProjectPath: t.TempDir()}
+	s.UpdateHookStatus(&session.HookStatus{Status: "finished", SessionID: "pane-conv", AgentPID: os.Getpid(), UpdatedAt: time.Now()}, true)
+	h := &Home{hookWatcher: w, storage: db}
+	h.syncHookStatuses([]*session.Session{s}, true)
+	if got := s.SnapshotData("").OwnerSessionID; got != "job-conv" {
+		t.Fatalf("owner = %q, want job-conv (front_pid lost in transit)", got)
+	}
+}
+
 // The Copilot half of the same trap: prompt_session_id is what lets a session
 // follow /new or /clear, and a watcher or sync that drops it leaves the session
 // on the old conversation while every unit test feeding UpdateHookStatus passes.

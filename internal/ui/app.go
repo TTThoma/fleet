@@ -7444,6 +7444,7 @@ func (h *Home) syncHookStatuses(sessions []*session.Session, resolveRotation boo
 				// AgentPID straight into UpdateHookStatus, so they stay green while
 				// production runs blind — hence TestSyncHookStatusesPropagatesAgentPID.
 				AgentPID:    hs.AgentPID,
+				FrontPID:    hs.FrontPID,
 				UserPrompt:  hs.UserPrompt,
 				PromptCount: hs.PromptCount,
 				// SessionEnd's reason, which is what lets session_errored separate a

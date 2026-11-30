@@ -1,7 +1,10 @@
 package tmux
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -195,4 +198,35 @@ func TestRespawnPaneLeavesTheCommandInTheForeground(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("pane_current_command = %q after respawn, want sleep", cmd)
+}
+
+// On a private server: the lookup must match the whole name, since a prefix
+// match would hand one session's hooks to another.
+func TestSessionEnv(t *testing.T) {
+	if err := IsTmuxAvailable(); err != nil {
+		t.Skipf("tmux not available: %v", err)
+	}
+	dir, err := os.MkdirTemp("/tmp", "fleettmux") // socket paths have a short limit
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Setenv("TMUX", "") // names a server, and outranks TMUX_TMPDIR
+	t.Setenv("TMUX_TMPDIR", dir)
+	if out, err := exec.Command("tmux", "-f", "/dev/null", "new-session", "-d", "-s", "fleet_abc", "-e", "FLEET_TEST_ID=one=1").CombinedOutput(); err != nil {
+		t.Skipf("could not create tmux session: %v (%s)", err, out)
+	}
+	socket := filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), "default")
+	t.Cleanup(func() { _ = exec.Command("tmux", "-S", socket, "kill-server").Run() })
+
+	for _, tc := range []struct{ name, key, want string }{
+		{"fleet_abc", "FLEET_TEST_ID", "one=1"},
+		{"fleet_ab", "FLEET_TEST_ID", ""},
+		{"fleet_abc", "FLEET_TEST_MISSING", ""},
+		{"", "FLEET_TEST_ID", ""},
+	} {
+		if got := SessionEnv(tc.name, tc.key); got != tc.want {
+			t.Errorf("SessionEnv(%q, %q) = %q, want %q", tc.name, tc.key, got, tc.want)
+		}
+	}
 }

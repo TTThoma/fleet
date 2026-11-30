@@ -12,6 +12,7 @@ import (
 	"github.com/brizzai/fleet/internal/agent"
 	"github.com/brizzai/fleet/internal/debuglog"
 	"github.com/brizzai/fleet/internal/hooks"
+	"github.com/brizzai/fleet/internal/proc"
 )
 
 // hookPayload represents the JSON payload Claude Code sends to hooks via stdin.
@@ -247,6 +248,13 @@ func handleHookHandler() {
 	if isAntigravity && os.Getenv(agent.AntigravitySettingsEnvVar) == "" {
 		return
 	}
+	// Before anything slow: a SessionEnd's agent is on its way out, and once it
+	// is gone its children are reparented. Copilot's and Antigravity's commands
+	// end in exec, so their parent is always the agent.
+	agentPID := os.Getppid()
+	if hookAgent == "" {
+		agentPID = hookAgentPID(agentPID)
+	}
 	debuglog.Init()
 	defer debuglog.Close()
 	log := debuglog.Logger
@@ -276,6 +284,24 @@ func handleHookHandler() {
 			"source", payload.Source,
 		)
 		return
+	}
+
+	frontPID := 0
+	if hookAgent == "" {
+		// Claude already exited: our parent now names whatever adopted us. Only
+		// SessionEnd, which Codex and OpenCode never send, so an inherited
+		// CLAUDE_PID can't stand in for either.
+		if pid := claudeEnvPID(); payload.HookEventName == "SessionEnd" && pid > 0 && pid != agentPID && !proc.Alive(pid) {
+			agentPID = pid
+		}
+		route := routeClaudeHook(instanceID, payload.HookEventName, payload.SessionID, agentPID)
+		if route.instanceID == "" {
+			log.Info("hook-handler: dropped, Claude process not in a fleet pane",
+				"inherited", instanceID, "event", payload.HookEventName,
+				"claudeSession", payload.SessionID, "pid", agentPID)
+			return
+		}
+		instanceID, frontPID = route.instanceID, route.frontPID
 	}
 
 	// A compaction's closing SessionStart must not force "finished" (see
@@ -322,6 +348,20 @@ func handleHookHandler() {
 			case "idle_prompt":
 				status = "finished"
 			}
+		}
+	}
+
+	if payload.HookEventName == "SessionEnd" && hookAgent == "" {
+		switch {
+		case frontPID > 0:
+			// The job stopped (Claude retires idle ones, and /clear ends one
+			// conversation), but the pane's process is alive and still shows it.
+			status = "finished"
+		case existing.FrontPID > 0 && existing.FrontPID == agentPID:
+			// The pane's process exited after its conversation moved to a job.
+			// It reports the id from before the move; keep the job's, which has
+			// everything since and is what a restart should resume.
+			payload.SessionID = existing.SessionID
 		}
 	}
 
@@ -377,10 +417,10 @@ func handleHookHandler() {
 		PromptCount:     promptCount,
 		Reason:          payload.Reason,
 		PromptSessionID: promptSessionID,
-		// The agent runs the hook command directly, so our parent IS the agent
-		// process whose conversation this status describes. Recording it lets the
-		// TUI later ask whether that conversation is still alive.
-		AgentPID: os.Getppid(),
+		// Recording the agent process lets the TUI later ask whether that
+		// conversation is still alive.
+		AgentPID: agentPID,
+		FrontPID: frontPID,
 	}
 
 	if err := hooks.WriteStatusFile(hooksDir, instanceID, sf); err != nil {

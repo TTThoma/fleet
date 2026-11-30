@@ -25,29 +25,26 @@ type StatusFile struct {
 	// ("clear", "logout", "prompt_input_exit", "other"). "other" combined with
 	// no exit info typically means the process was killed externally.
 	Reason string `json:"reason,omitempty"`
-	// AgentPID is the process that fired this hook — the agent itself, since a
-	// hook command runs as its direct child (verified: a hook's getppid() is the
-	// `claude` process). It is what lets the status pipeline ask whether the
-	// conversation that owns a session is still running, which separates a
-	// session-id rotation (owner gone) from a nested agent that inherited
-	// FLEET_INSTANCE_ID (owner alive) — a distinction no amount of transcript
-	// reading can make. Omitted by handlers older than this field; readers must
-	// treat 0 as "unknown", not "dead".
+	// AgentPID is the agent process that fired this hook. It is what lets the
+	// status pipeline ask whether the conversation that owns a session is still
+	// running, which separates a session-id rotation (owner gone) from a nested
+	// agent that inherited FLEET_INSTANCE_ID (owner alive) — a distinction no
+	// amount of transcript reading can make. Omitted by handlers older than this
+	// field; readers must treat 0 as "unknown", not "dead".
 	//
-	// getppid() only names the agent because the installed hook command is a
-	// SINGLE SIMPLE COMMAND: Claude and Codex run GetHookCommand()'s
-	// `'<path>' hook-handler --fleet-hook` through a shell, which execs rather
-	// than forks, and OpenCode spawns the binary directly with no shell at all.
-	// A compound command (`;`, `&&`, `|`, a redirection) makes the shell fork,
-	// and getppid() would then record that shell — a process that exits
-	// immediately, which conversationSucceeds reads as "the owner is gone" for
-	// every foreign session id it is ever asked about. Only reachable by hand-
-	// editing settings.json today, but keep the installed command simple: the
-	// failure is a silently inverted ownership gate, not a missing signal.
-	// Copilot's and Antigravity's commands are compound on purpose (the
-	// nonFleetSessionGuard prefix) and end in `exec`, so the handler still
-	// takes the shell's place and getppid() still names the agent.
+	// It must never name a shell. Claude and Codex run the hook command through
+	// one: bash and zsh exec a lone command in place, but dash (/bin/sh on
+	// Debian and Ubuntu) forks, and the raw getppid() is then a shell that exits
+	// with the hook. conversationSucceeds reads that as "the owner is gone" for
+	// every foreign session id, so the ownership gate inverts. The handler
+	// resolves past that one shell (hookAgentPID in cmd/fleet). Copilot's and
+	// Antigravity's commands end in exec (nonFleetSessionGuard), so there
+	// getppid() already names the agent.
 	AgentPID int `json:"agent_pid,omitempty"`
+	// FrontPID is set when AgentPID is a Claude background job: the process in
+	// the fleet pane that is showing that job. The handler verified the pair, so
+	// ownership follows it (see UpdateHookStatus). 0 for every other hook.
+	FrontPID int `json:"front_pid,omitempty"`
 	// PromptSessionID is the conversation the user last submitted a prompt in,
 	// kept across later events. Copilot can hold several conversations in one
 	// process (/new keeps the old one open), and this is how fleet tells which
