@@ -32,8 +32,7 @@ type StatusFile struct {
 	// amount of transcript reading can make. Omitted by handlers older than this
 	// field; readers must treat 0 as "unknown", not "dead".
 	//
-	// It must never name a shell. Claude and Codex run the hook command through
-	// one: bash and zsh exec a lone command in place, but dash (/bin/sh on
+	// It must never name a shell. Claude runs the hook command through /bin/sh: bash and zsh exec a lone command in place, but dash (/bin/sh on
 	// Debian and Ubuntu) forks, and the raw getppid() is then a shell that exits
 	// with the hook. conversationSucceeds reads that as "the owner is gone" for
 	// every foreign session id, so the ownership gate inverts. The handler

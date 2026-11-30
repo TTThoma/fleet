@@ -277,6 +277,29 @@ func handleHookHandler() {
 	}
 
 	instanceID := os.Getenv("FLEET_INSTANCE_ID")
+	frontPID := 0
+	if hookAgent == "" {
+		// Claude already exited, so our ancestry names whatever adopted us
+		// (init, or systemd --user), which never dies. Only SessionEnd may use
+		// CLAUDE_PID instead: Codex and OpenCode never send it, so the value
+		// can't be one they inherited. Otherwise the agent is unknown.
+		if pid := claudeEnvPID(); pid > 0 && pid != agentPID && !proc.Alive(pid) {
+			agentPID = 0
+			if payload.HookEventName == "SessionEnd" {
+				agentPID = pid
+			}
+		}
+		// Before the empty-id check: a job has no id to inherit when a Claude
+		// outside fleet started the daemon, but a fleet pane may still show it.
+		route := routeClaudeHook(instanceID, payload.HookEventName, payload.SessionID, agentPID)
+		if route.instanceID == "" && instanceID != "" {
+			log.Info("hook-handler: dropped, Claude process not in a fleet pane",
+				"inherited", instanceID, "event", payload.HookEventName,
+				"claudeSession", payload.SessionID, "pid", agentPID)
+			return
+		}
+		instanceID, frontPID = route.instanceID, route.frontPID
+	}
 	if instanceID == "" {
 		log.Warn("hook-handler: no FLEET_INSTANCE_ID env var",
 			"event", payload.HookEventName,
@@ -284,24 +307,6 @@ func handleHookHandler() {
 			"source", payload.Source,
 		)
 		return
-	}
-
-	frontPID := 0
-	if hookAgent == "" {
-		// Claude already exited: our parent now names whatever adopted us. Only
-		// SessionEnd, which Codex and OpenCode never send, so an inherited
-		// CLAUDE_PID can't stand in for either.
-		if pid := claudeEnvPID(); payload.HookEventName == "SessionEnd" && pid > 0 && pid != agentPID && !proc.Alive(pid) {
-			agentPID = pid
-		}
-		route := routeClaudeHook(instanceID, payload.HookEventName, payload.SessionID, agentPID)
-		if route.instanceID == "" {
-			log.Info("hook-handler: dropped, Claude process not in a fleet pane",
-				"inherited", instanceID, "event", payload.HookEventName,
-				"claudeSession", payload.SessionID, "pid", agentPID)
-			return
-		}
-		instanceID, frontPID = route.instanceID, route.frontPID
 	}
 
 	// A compaction's closing SessionStart must not force "finished" (see

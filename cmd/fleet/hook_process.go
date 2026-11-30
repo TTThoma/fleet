@@ -38,7 +38,7 @@ func claudeEnvPID() int {
 
 // hookAgentPID returns the agent process behind this hook: our parent, or the
 // parent's parent when our parent is the shell the agent ran the hook command
-// in. Claude and Codex run it as `sh -c "<command>"`. bash and zsh exec a lone
+// in. Claude runs it as `/bin/sh -c "<command>"`. bash and zsh exec a lone
 // command in place, but dash (/bin/sh on Debian and Ubuntu) forks, so there
 // getppid() names a shell that exits with the hook. 0 means unknown.
 func hookAgentPID(ppid int) int {

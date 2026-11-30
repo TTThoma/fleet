@@ -185,6 +185,16 @@ func TestBackgroundJobReportsToThePaneShowingIt(t *testing.T) {
 	}
 }
 
+// A Claude outside fleet started the daemon, so the job inherited no id.
+func TestBackgroundJobWithNoInheritedID(t *testing.T) {
+	f := newJobFixture(t)
+	t.Setenv("FLEET_INSTANCE_ID", "")
+	f.hook("UserPromptSubmit", "job-conv")
+	if sf := f.status("mine"); sf == nil || sf.FrontPID != f.front {
+		t.Fatalf("mine = %+v, want the job's hook", sf)
+	}
+}
+
 // The pane still shows a job after its process stops, so that is not a crash.
 // Claude has removed the job's status file by then.
 func TestBackgroundJobEndingIsNotACrash(t *testing.T) {
@@ -305,7 +315,7 @@ func TestSessionEndAfterClaudeExitedRecordsClaude(t *testing.T) {
 		t.Fatalf("other = %+v, want agent pid %d", sf, gone)
 	}
 	f.hook("Stop", "c")
-	if sf := f.status("other"); sf.AgentPID == gone {
-		t.Error("only SessionEnd may trust a CLAUDE_PID that didn't run the hook")
+	if sf := f.status("other"); sf.AgentPID != 0 {
+		t.Errorf("Stop recorded pid %d, want 0: only SessionEnd may trust a CLAUDE_PID that didn't run the hook", sf.AgentPID)
 	}
 }
