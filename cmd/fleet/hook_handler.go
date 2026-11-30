@@ -12,6 +12,7 @@ import (
 	"github.com/brizzai/fleet/internal/agent"
 	"github.com/brizzai/fleet/internal/debuglog"
 	"github.com/brizzai/fleet/internal/hooks"
+	"github.com/brizzai/fleet/internal/proc"
 )
 
 // hookPayload represents the JSON payload Claude Code sends to hooks via stdin.
@@ -247,6 +248,13 @@ func handleHookHandler() {
 	if isAntigravity && os.Getenv(agent.AntigravitySettingsEnvVar) == "" {
 		return
 	}
+	// Before anything slow: a SessionEnd's agent is on its way out, and once it
+	// is gone its children are reparented. Copilot's and Antigravity's commands
+	// end in exec, so their parent is always the agent.
+	agentPID := os.Getppid()
+	if hookAgent == "" {
+		agentPID = hookAgentPID(agentPID)
+	}
 	debuglog.Init()
 	defer debuglog.Close()
 	log := debuglog.Logger
@@ -269,6 +277,29 @@ func handleHookHandler() {
 	}
 
 	instanceID := os.Getenv("FLEET_INSTANCE_ID")
+	frontPID := 0
+	if hookAgent == "" {
+		// Claude already exited, so our ancestry names whatever adopted us
+		// (init, or systemd --user), which never dies. Only SessionEnd may use
+		// CLAUDE_PID instead: Codex and OpenCode never send it, so the value
+		// can't be one they inherited. Otherwise the agent is unknown.
+		if pid := claudeEnvPID(); pid > 0 && pid != agentPID && !proc.Alive(pid) {
+			agentPID = 0
+			if payload.HookEventName == "SessionEnd" {
+				agentPID = pid
+			}
+		}
+		// Before the empty-id check: a job has no id to inherit when a Claude
+		// outside fleet started the daemon, but a fleet pane may still show it.
+		route := routeClaudeHook(instanceID, payload.HookEventName, payload.SessionID, agentPID)
+		if route.instanceID == "" && instanceID != "" {
+			log.Info("hook-handler: dropped, Claude process not in a fleet pane",
+				"inherited", instanceID, "event", payload.HookEventName,
+				"claudeSession", payload.SessionID, "pid", agentPID)
+			return
+		}
+		instanceID, frontPID = route.instanceID, route.frontPID
+	}
 	if instanceID == "" {
 		log.Warn("hook-handler: no FLEET_INSTANCE_ID env var",
 			"event", payload.HookEventName,
@@ -325,6 +356,20 @@ func handleHookHandler() {
 		}
 	}
 
+	if payload.HookEventName == "SessionEnd" && hookAgent == "" {
+		switch {
+		case frontPID > 0:
+			// The job stopped (Claude retires idle ones, and /clear ends one
+			// conversation), but the pane's process is alive and still shows it.
+			status = "finished"
+		case existing.FrontPID > 0 && existing.FrontPID == agentPID:
+			// The pane's process exited after its conversation moved to a job.
+			// It reports the id from before the move; keep the job's, which has
+			// everything since and is what a restart should resume.
+			payload.SessionID = existing.SessionID
+		}
+	}
+
 	if status == "" {
 		log.Debug("hook-handler: unmapped event", "event", payload.HookEventName, "instance", instanceID)
 		return
@@ -377,10 +422,10 @@ func handleHookHandler() {
 		PromptCount:     promptCount,
 		Reason:          payload.Reason,
 		PromptSessionID: promptSessionID,
-		// The agent runs the hook command directly, so our parent IS the agent
-		// process whose conversation this status describes. Recording it lets the
-		// TUI later ask whether that conversation is still alive.
-		AgentPID: os.Getppid(),
+		// Recording the agent process lets the TUI later ask whether that
+		// conversation is still alive.
+		AgentPID: agentPID,
+		FrontPID: frontPID,
 	}
 
 	if err := hooks.WriteStatusFile(hooksDir, instanceID, sf); err != nil {

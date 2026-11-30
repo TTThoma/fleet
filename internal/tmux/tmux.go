@@ -820,6 +820,24 @@ func (s *Session) IsPaneDead() bool {
 	return strings.TrimSpace(string(out)) == "1"
 }
 
+// SessionEnv returns a variable from a session's tmux environment (what `-e`
+// set when it was created), or "" when the session or the variable is missing.
+// The name is matched exactly, never as a prefix.
+func SessionEnv(name, key string) string {
+	if name == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), listPanesTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "tmux", "show-environment", "-t", "="+name, key).Output()
+	if err != nil {
+		return ""
+	}
+	// An unset variable prints as "-KEY", which has no "=".
+	_, value, _ := strings.Cut(strings.TrimSpace(string(out)), "=")
+	return value
+}
+
 // CachedPane returns the most recent pane content captured by CapturePane,
 // regardless of cache TTL. Useful for crash dumps where the live tmux session
 // may already be gone. Returns "" if nothing has been captured yet.

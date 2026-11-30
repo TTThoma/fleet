@@ -178,3 +178,12 @@ func parseStat(line string) (procStat, error) {
 	}
 	return procStat{ppid: ppid, tpgid: tpgid}, nil
 }
+
+// parentOf is the Linux backend for Parent.
+func parentOf(pid int) (int, string, bool) {
+	st, err := readStat(pid)
+	if err != nil {
+		return 0, "", false
+	}
+	return st.ppid, commandLine(pid), true
+}

@@ -270,6 +270,15 @@ func Kill(pids []int, grace time.Duration) error {
 	return nil
 }
 
+// Parent returns pid's parent pid and pid's own command line (argv joined by
+// spaces). ok is false when pid can't be read.
+func Parent(pid int) (ppid int, command string, ok bool) {
+	if pid <= 0 {
+		return 0, "", false
+	}
+	return parentOf(pid)
+}
+
 // Alive probes whether a pid exists using signal 0 (sends no signal). A
 // non-positive pid is treated as dead: signal 0 to pid 0/-1 targets a process
 // group, which is never what a liveness check wants.

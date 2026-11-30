@@ -123,6 +123,7 @@ type Session struct {
 	hookOverriddenAt time.Time // timestamp of hook that was overridden by pane; prevents re-evaluation of same stale hook
 	ownerSessionID   string    // Claude session_id that owns this fleet session; hooks from other (nested) Claudes are ignored
 	ownerPID         int       // agent process behind ownerSessionID (0 = unknown: pre-AgentPID status file)
+	ownerFrontPID    int       // when ownerPID is a Claude background job: the pane's process showing it (0 otherwise)
 	retiredPID       int       // agent process a relaunch killed; its late hooks (a SessionEnd death rattle) are dropped
 	retiredAt        time.Time // when retiredPID was set; it is only honoured for retiredHookWindow
 	relaunching      int       // Restart/RespawnClaude calls in flight (they can overlap); UpdateStatus leaves the row alone
@@ -761,6 +762,9 @@ type HookStatus struct {
 	// status file written before the field existed). Ownership uses it to ask
 	// whether the conversation currently owning this session is still running.
 	AgentPID int
+	// FrontPID is the pane's process when AgentPID is a Claude background job
+	// shown in it, else 0 (see hooks.StatusFile.FrontPID).
+	FrontPID int
 	// Reason is SessionEnd's own reason ("clear", "logout", "prompt_input_exit",
 	// "other"), empty on every other event. It is what separates a conversation
 	// rotation from a death in session_errored; nothing here acts on it.
@@ -801,7 +805,7 @@ func (s *Session) UpdateHookStatus(hs *HookStatus, resolveRotation bool) bool {
 	retired := s.retiredPID
 	recent := time.Since(s.retiredAt) < retiredHookWindow
 	s.mu.RUnlock()
-	if hs.AgentPID > 0 && hs.AgentPID == retired && recent {
+	if retired > 0 && recent && (hs.AgentPID == retired || hs.FrontPID == retired) {
 		return false
 	}
 
@@ -842,7 +846,7 @@ func (s *Session) UpdateHookStatus(hs *HookStatus, resolveRotation bool) bool {
 	if hs.SessionID != "" {
 		s.mu.RLock()
 		owner = s.ownerSessionID
-		ownerPID := s.ownerPID
+		ownerPID, ownerFront := s.ownerPID, s.ownerFrontPID
 		forkParent := s.forkParentID
 		projectPath := s.ProjectPath
 		negCached := owner != "" && s.rotRejects[hs.SessionID] != nil && s.rotRejects[hs.SessionID].owner == owner
@@ -851,6 +855,15 @@ func (s *Session) UpdateHookStatus(hs *HookStatus, resolveRotation bool) bool {
 		// Copilot's and Antigravity's ownership was settled above.
 		if owner != "" && hs.SessionID != owner && s.Agent != agent.Copilot && s.Agent != agent.Antigravity {
 			switch {
+			case hs.FrontPID > 0 || (ownerFront > 0 && hs.AgentPID == ownerFront):
+				// The conversation moved between the pane and a Claude background
+				// job, in either direction. Both processes stay alive, so the
+				// process check below would call the new one a nested agent. The
+				// handler has already matched the job to this session's pane
+				// (FrontPID), or this is that pane's process speaking again.
+				debuglog.Logger.Info("adopting claude session: moved to or from a background job",
+					"id", s.ID, "old", owner, "new", hs.SessionID,
+					"pid", hs.AgentPID, "frontPID", hs.FrontPID)
 			case forkParent != "" && owner == forkParent:
 				// This session was forked (`claude --resume <parent> --fork-session`).
 				// Its SessionStart hook reports the PARENT's id; the fork's own id only
@@ -977,6 +990,7 @@ func (s *Session) UpdateHookStatus(hs *HookStatus, resolveRotation bool) bool {
 		// too. 0 (a status file older than the field) is recorded as-is: "unknown"
 		// must not read as "dead", and it self-clears on the next hook.
 		s.ownerPID = hs.AgentPID
+		s.ownerFrontPID = hs.FrontPID
 		// A newly owned id is no longer a rejected one. Without this, an id adopted
 		// through the recovery path above would still be in the reject map, so the
 		// negCached branch would fire against the wrong owner if it ever came back.
@@ -1391,10 +1405,14 @@ func (s *Session) resetHookStateLocked() {
 	s.claudeWaiting = ""
 	s.claudeBumpedFrom = ""
 	s.ownerSessionID = ""
-	if s.ownerPID > 0 {
+	// With the conversation in a background job, the process a relaunch kills
+	// is the pane's, not the job's.
+	if s.ownerFrontPID > 0 {
+		s.retiredPID, s.retiredAt = s.ownerFrontPID, time.Now()
+	} else if s.ownerPID > 0 {
 		s.retiredPID, s.retiredAt = s.ownerPID, time.Now()
 	}
-	s.ownerPID = 0
+	s.ownerPID, s.ownerFrontPID = 0, 0
 	// Drop the rejections along with the owner they were judged against — and with
 	// them both clocks, so a restart re-arms the "hook dropped" line instead of
 	// inheriting a spent interval. Callers that need the rejection state must read it

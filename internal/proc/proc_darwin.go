@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -39,4 +41,23 @@ func foregroundCommands(want map[int]bool) map[int]string {
 		return nil
 	}
 	return parseForeground(string(out), want)
+}
+
+// parentOf is the darwin backend for Parent.
+func parentOf(pid int) (int, string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ps", "-o", "ppid=,command=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return 0, "", false
+	}
+	field, command, ok := cutField(strings.TrimSpace(string(out)))
+	if !ok {
+		return 0, "", false
+	}
+	ppid, err := strconv.Atoi(field)
+	if err != nil {
+		return 0, "", false
+	}
+	return ppid, strings.TrimSpace(command), true
 }

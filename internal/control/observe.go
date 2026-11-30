@@ -236,6 +236,7 @@ func (o *Observer) updateStatus(ob *Observation) {
 			UserPrompt:      sf.UserPrompt,
 			PromptCount:     sf.PromptCount,
 			AgentPID:        sf.AgentPID,
+			FrontPID:        sf.FrontPID,
 			Reason:          sf.Reason,
 			PromptSessionID: sf.PromptSessionID,
 		}, true)
