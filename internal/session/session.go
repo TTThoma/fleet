@@ -117,6 +117,14 @@ type Session struct {
 	// Guarded by mu (written by the worker's wake sweep, read while rendering).
 	snoozedUntil time.Time
 
+	// hookTurnOrigin is who started the hook's turn (hooks.StatusFile.TurnOrigin);
+	// role.go acts on it. keepUnread holds a finished turn unread even when that
+	// origin would rest it quiet: set by MarkUnread, by a row loaded finished and
+	// unread, and recomputed at every new prompt (true when the turn starts over a
+	// reply nobody has read yet).
+	hookTurnOrigin string
+	keepUnread     bool
+
 	hookStatus       string
 	hookReason       string // SessionEnd's reason for the hook above, "" on every other event
 	hookUpdatedAt    time.Time
@@ -726,6 +734,7 @@ func (s *Session) MarkUnread() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Acknowledged = false
+	s.keepUnread = true
 	if s.Status == StatusIdle {
 		s.Status = StatusFinished
 	}
@@ -772,6 +781,9 @@ type HookStatus struct {
 	// PromptSessionID is the conversation the user last typed into (see
 	// hooks.StatusFile.PromptSessionID); Copilot ownership follows it.
 	PromptSessionID string
+	// TurnOrigin is who started the current turn (hooks.StatusFile.TurnOrigin):
+	// "" for the user, hooks.TurnOriginPeer or hooks.TurnOriginTask for an agent.
+	TurnOrigin string
 }
 
 // UpdateHookStatus updates the session's hook-based status.
@@ -1031,6 +1043,8 @@ func (s *Session) UpdateHookStatus(hs *HookStatus, resolveRotation bool) bool {
 	// holding, so a later non-SessionEnd hook clears it rather than leaving the
 	// last death's reason to be attached to the next one.
 	s.hookReason = hs.Reason
+	prevTurnOrigin := s.hookTurnOrigin
+	s.hookTurnOrigin = hs.TurnOrigin
 	s.hookUpdatedAt = hs.UpdatedAt
 	if hs.SessionID != "" {
 		s.ClaudeSessionID = hs.SessionID
@@ -1042,6 +1056,19 @@ func (s *Session) UpdateHookStatus(hs *HookStatus, resolveRotation bool) bool {
 	}
 	// Track user prompts for auto-naming (always update to latest).
 	if hs.PromptCount > s.PromptCount {
+		// A new turn. If it starts over a reply nobody has read yet, that reply
+		// must not go quiet just because an agent spoke next (role.go). Read
+		// before UpdateStatus moves s.Status on, so it is the pre-turn state.
+		//
+		// The second case is the same reply never seen: the handler only calls a
+		// prompt agent-started when the turn before it had stopped, so an agent's
+		// turn arriving while we last saw the user's own turn still under way
+		// means that turn ended between two looks — typically a peer message
+		// queued behind it, which starts the moment it stops.
+		// Not StatusStarting: a fresh launch has had no turn of the user's yet.
+		active := s.Status == StatusRunning || s.Status == StatusWaiting
+		s.keepUnread = (s.Status == StatusFinished && !s.Acknowledged) ||
+			(hs.TurnOrigin != "" && prevTurnOrigin == "" && active)
 		s.PromptCount = hs.PromptCount
 		if hs.UserPrompt != "" {
 			s.FirstPrompt = hs.UserPrompt
@@ -1400,6 +1427,7 @@ func (s *Session) clearHookState() {
 func (s *Session) resetHookStateLocked() {
 	s.hookStatus = ""
 	s.hookReason = ""
+	s.hookTurnOrigin = ""
 	s.hookUpdatedAt = time.Time{}
 	s.hookOverriddenAt = time.Time{}
 	s.claudeWaiting = ""
@@ -1492,8 +1520,9 @@ func (s *Session) AdoptExternalSuspend() {
 func (s *Session) UpdateStatus() {
 	log := debuglog.Logger.With("session", s.ID, "title", s.Title)
 	oldStatus := s.GetStatus()
-	// A worker's finished turn rests as idle (role.go), whichever branch below
-	// concluded finished.
+	// A worker's finished turn rests as idle, and so does an orchestrator's or a
+	// concierge's turn that another agent started (role.go), whichever branch
+	// below concluded finished.
 	defer s.settleQuietFinished()
 
 	// Suspended is a terminal resting state we entered on purpose (tmux killed to
@@ -2330,6 +2359,12 @@ type StatusSnapshot struct {
 	HookUpdatedAt    time.Time
 	HookOverriddenAt time.Time
 
+	// HookTurnOrigin is who started the hook's turn ("" user, "peer", "task") and
+	// KeepUnread whether a finished turn is being held unread anyway; together
+	// they say why a team lead's finished turn did or didn't rest idle (role.go).
+	HookTurnOrigin string
+	KeepUnread     bool
+
 	// OwnerSessionID/OwnerPID are the conversation the ownership gate has latched
 	// onto. A hook whose session_id differs from OwnerSessionID is dropped, and
 	// the in-memory hook then sits frozen while the status file on disk moves on —
@@ -2353,6 +2388,8 @@ func (s *Session) SnapshotData(rawPane string) StatusSnapshot {
 		ID:                  s.ID,
 		Title:               s.Title,
 		ProjectPath:         s.ProjectPath,
+		HookTurnOrigin:      s.hookTurnOrigin,
+		KeepUnread:          s.keepUnread,
 		TmuxSessionName:     s.TmuxSessionName,
 		ClaudeSessionID:     s.ClaudeSessionID,
 		Account:             s.Account,
@@ -2443,9 +2480,13 @@ func FromRow(row *SessionRow) *Session {
 		FirstPrompt:     row.FirstPrompt,
 		TitleGenerated:  row.TitleGenerated,
 		PromptCount:     row.PromptCount,
-		Role:            StoredRole(row.Role),
-		Specialty:       row.Specialty,
-		Task:            row.Task,
+		// A row left finished and unread is someone's unread item (an `m`, or a
+		// reply that stayed unread through an agent's turn): keep it that way
+		// rather than let its turn's origin rest it on this first look.
+		keepUnread: status == StatusFinished && !row.Acknowledged,
+		Role:       StoredRole(row.Role),
+		Specialty:  row.Specialty,
+		Task:       row.Task,
 		// A deadline that lapsed while fleet was closed is kept, not dropped:
 		// the UI's startup reconciliation needs to see it to fire the wake
 		// reminder and clear the row. Every reader treats a past deadline as

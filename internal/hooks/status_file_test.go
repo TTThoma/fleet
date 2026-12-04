@@ -46,3 +46,41 @@ func TestWriteStatusFileConcurrent(t *testing.T) {
 		t.Errorf("got status=%q event=%q, want waiting/PermissionRequest", sf.Status, sf.Event)
 	}
 }
+
+func TestPromptOrigin(t *testing.T) {
+	for _, tc := range []struct{ prompt, want string }{
+		{`<cross-session-message from="uds:/run/user/1000/cc-socks/1.sock" from-name="orch">hi`, TurnOriginPeer},
+		{"<task-notification>\n<task-id>b1</task-id>", TurnOriginTask},
+		{"please read <cross-session-message> docs", ""}, // prefix only
+		{"what needs my decision?", ""},
+		{"", ""},
+	} {
+		if got := PromptOrigin(tc.prompt); got != tc.want {
+			t.Errorf("PromptOrigin(%q) = %q, want %q", tc.prompt, got, tc.want)
+		}
+	}
+}
+
+// A turn is agent-started only if every prompt queued into it came from an
+// agent; at rest, the new prompt alone decides.
+func TestNextTurnOrigin(t *testing.T) {
+	const peer, task = TurnOriginPeer, TurnOriginTask
+	for _, tc := range []struct {
+		prev, prompt string
+		midTurn      bool
+		want         string
+	}{
+		{"", peer, false, peer},
+		{peer, "", false, ""},
+		{"", peer, true, ""}, // a peer message queued into the user's turn
+		{peer, "", true, ""}, // the user typing into an agent's turn
+		{peer, peer, true, peer},
+		{peer, task, true, task},
+		{task, peer, true, task},
+		{task, task, false, task},
+	} {
+		if got := NextTurnOrigin(tc.prev, tc.prompt, tc.midTurn); got != tc.want {
+			t.Errorf("NextTurnOrigin(%q, %q, midTurn=%v) = %q, want %q", tc.prev, tc.prompt, tc.midTurn, got, tc.want)
+		}
+	}
+}

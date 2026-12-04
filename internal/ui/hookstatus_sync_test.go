@@ -161,3 +161,41 @@ func TestSyncHookStatusesPropagatesPromptSessionID(t *testing.T) {
 		t.Fatalf("resume id = %q, want new-conversation (prompt_session_id lost on the way)", got)
 	}
 }
+
+// turn_origin is what rests a team lead's agent-started turn idle; a watcher or
+// sync that drops it leaves every such turn unread while the session-level
+// scenarios, which feed UpdateHookStatus directly, stay green.
+func TestSyncHookStatusesPropagatesTurnOrigin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const instanceID = "inst-origin"
+	if err := hooks.WriteStatusFile(hooks.GetHooksDir(), instanceID, &hooks.StatusFile{
+		Status: "finished", SessionID: "conv", Event: "Stop", Timestamp: time.Now().Unix(),
+		PromptCount: 1, TurnOrigin: hooks.TurnOriginPeer,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := hooks.NewHookWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go w.Start()
+	t.Cleanup(w.Stop)
+	for range 200 {
+		if w.GetStatus(instanceID) != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	db, err := session.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	s := &session.Session{ID: instanceID, ProjectPath: t.TempDir(), Role: session.RoleConcierge}
+	h := &Home{hookWatcher: w, storage: db}
+	h.syncHookStatuses([]*session.Session{s}, true)
+	if got := s.SnapshotData("").HookTurnOrigin; got != hooks.TurnOriginPeer {
+		t.Fatalf("turn origin = %q, want peer (lost in transit)", got)
+	}
+}

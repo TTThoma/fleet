@@ -239,6 +239,7 @@ func (o *Observer) updateStatus(ob *Observation) {
 			FrontPID:        sf.FrontPID,
 			Reason:          sf.Reason,
 			PromptSessionID: sf.PromptSessionID,
+			TurnOrigin:      sf.TurnOrigin,
 		}, true)
 	}
 	if ob.first {

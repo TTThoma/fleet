@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -423,5 +424,59 @@ func TestHookHandlerAntigravityIgnoresAgyRunInsideAnotherAgent(t *testing.T) {
 	t.Setenv(agent.AntigravitySettingsEnvVar, "")
 	if sf := runAntigravityHook(t, "PreInvocation", agyPayload("nested", "summarize", `,"invocationNum":0`)); sf != nil {
 		t.Fatalf("a nested agy wrote the host session's status file: %+v", sf)
+	}
+}
+
+func runClaudeHook(t *testing.T, payload string) *hooks.StatusFile {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.WriteString(payload)
+	_ = w.Close()
+	oldStdin, oldArgs := os.Stdin, os.Args
+	os.Stdin, os.Args = r, []string{"fleet", "hook-handler", "--fleet-hook"}
+	defer func() { os.Stdin, os.Args = oldStdin, oldArgs }()
+	handleHookHandler()
+	sf, err := hooks.ReadStatusFile(filepath.Join(hooks.GetHooksDir(), "inst-turn.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sf
+}
+
+// The turn's origin is decided at its prompt, carried to its Stop, kept human
+// when either side of a queued prompt is the user, and dropped at SessionStart.
+func TestHookHandlerRecordsTurnOrigin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("FLEET_INSTANCE_ID", "inst-turn")
+	t.Setenv("TMUX_PANE", "%1")
+	prompt := func(p string) string {
+		b, _ := json.Marshal(map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "c1", "prompt": p})
+		return string(b)
+	}
+	const peer = `<cross-session-message from="uds:/run/user/1000/cc-socks/9.sock" from-name="orch">T3 merged</cross-session-message>`
+	stop := `{"hook_event_name":"Stop","session_id":"c1"}`
+
+	if sf := runClaudeHook(t, prompt(peer)); sf.TurnOrigin != hooks.TurnOriginPeer {
+		t.Fatalf("peer prompt: turn_origin = %q, want peer", sf.TurnOrigin)
+	}
+	if sf := runClaudeHook(t, stop); sf.Status != "finished" || sf.TurnOrigin != hooks.TurnOriginPeer {
+		t.Fatalf("its Stop: %+v, want finished with turn_origin peer", sf)
+	}
+	runClaudeHook(t, prompt("is T3 done?"))
+	if sf := runClaudeHook(t, prompt(peer)); sf.TurnOrigin != "" {
+		t.Fatalf("peer message queued into the user's turn: turn_origin = %q, want empty", sf.TurnOrigin)
+	}
+	runClaudeHook(t, stop)
+	runClaudeHook(t, prompt(peer))
+	if sf := runClaudeHook(t, prompt("wait, what about T4?")); sf.TurnOrigin != "" {
+		t.Fatalf("user typed into a peer turn: turn_origin = %q, want empty", sf.TurnOrigin)
+	}
+	runClaudeHook(t, stop)
+	runClaudeHook(t, prompt(peer))
+	if sf := runClaudeHook(t, `{"hook_event_name":"SessionStart","session_id":"c2","source":"clear"}`); sf.TurnOrigin != "" {
+		t.Fatalf("SessionStart: turn_origin = %q, want empty", sf.TurnOrigin)
 	}
 }
