@@ -63,6 +63,13 @@ type ScenarioEvent struct {
 	// ClaudeWaiting injects what Claude's own status file reports (a waitingFor
 	// reason, or "" for not waiting); nil = leave unchanged.
 	ClaudeWaiting *string
+	// NewPrompt marks the hook as a new turn's UserPromptSubmit (the prompt count
+	// goes up), and TurnOrigin is who started that turn (hooks.TurnOrigin*); the
+	// origin rides every later hook of the turn, as the handler writes it.
+	NewPrompt  bool
+	TurnOrigin string
+	// MarkUnread simulates `m` (or a snooze expiring) on the session.
+	MarkUnread bool
 	// Sleep blocks for real before the event is applied. The engine replays a
 	// timeline in an instant, which is fine for everything keyed off an injected
 	// timestamp but not for a guard that reads the wall clock directly — see
@@ -134,6 +141,7 @@ func runScenario(t *testing.T, sc Scenario) {
 
 	currentHook := ""
 	var hookUpdatedAt time.Time
+	promptCount, turnOrigin := 0, ""
 
 	for _, entry := range timeline {
 		if entry.event != nil {
@@ -144,14 +152,23 @@ func runScenario(t *testing.T, sc Scenario) {
 			}
 
 			// Apply hook status change.
+			if e.NewPrompt {
+				promptCount++
+				turnOrigin = e.TurnOrigin
+			}
 			if e.Hook != "" {
 				currentHook = e.Hook
 				hookUpdatedAt = time.Now().Add(-e.HookAge)
 				s.UpdateHookStatus(&HookStatus{
-					Status:    e.Hook,
-					SessionID: e.SessionID,
-					UpdatedAt: hookUpdatedAt,
+					Status:      e.Hook,
+					SessionID:   e.SessionID,
+					UpdatedAt:   hookUpdatedAt,
+					PromptCount: promptCount,
+					TurnOrigin:  turnOrigin,
 				}, true)
+			}
+			if e.MarkUnread {
+				s.MarkUnread()
 			}
 
 			// Set pane content.

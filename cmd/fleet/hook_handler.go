@@ -389,6 +389,17 @@ func handleHookHandler() {
 		userPrompt = existing.UserPrompt
 	}
 
+	// Who started this turn: decided at its prompt, carried through its other
+	// events, and forgotten at SessionStart (a new conversation or a relaunch).
+	turnOrigin := existing.TurnOrigin
+	switch payload.HookEventName {
+	case "UserPromptSubmit":
+		midTurn := existingStatus == "running" || existingStatus == "waiting"
+		turnOrigin = hooks.NextTurnOrigin(existing.TurnOrigin, hooks.PromptOrigin(payload.Prompt), midTurn)
+	case "SessionStart":
+		turnOrigin = ""
+	}
+
 	// Increment prompt count on new user prompt submissions.
 	if payload.HookEventName == "UserPromptSubmit" {
 		promptCount++
@@ -422,6 +433,7 @@ func handleHookHandler() {
 		PromptCount:     promptCount,
 		Reason:          payload.Reason,
 		PromptSessionID: promptSessionID,
+		TurnOrigin:      turnOrigin,
 		// Recording the agent process lets the TUI later ask whether that
 		// conversation is still alive.
 		AgentPID: agentPID,

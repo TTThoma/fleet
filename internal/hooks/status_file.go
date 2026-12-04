@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // EventBackgroundWait is the event a status file carries when the agent ended
@@ -49,6 +50,54 @@ type StatusFile struct {
 	// process (/new keeps the old one open), and this is how fleet tells which
 	// one is in the pane.
 	PromptSessionID string `json:"prompt_session_id,omitempty"`
+	// TurnOrigin says who started the turn this file belongs to: "" for the
+	// user (or anything not recognised), TurnOriginPeer for a message from
+	// another Claude session, TurnOriginTask for a background task's result.
+	// Kept across the turn's later events (Stop included) and cleared by
+	// SessionStart. A prompt that lands mid-turn only keeps an agent origin when
+	// it is itself from an agent, so a turn the user took part in never reads as
+	// agent-started. The status pass decides what a role does with it.
+	TurnOrigin string `json:"turn_origin,omitempty"`
+}
+
+// Turn origins (StatusFile.TurnOrigin).
+const (
+	TurnOriginPeer = "peer" // another Claude session's message (SendMessage, @mention)
+	TurnOriginTask = "task" // a background task or agent the session started, reporting back
+)
+
+// PromptOrigin classifies a UserPromptSubmit prompt by the envelope Claude Code
+// wraps around a turn it starts itself. Prefix only: a user pasting one of these
+// into the middle of a message is still the user.
+func PromptOrigin(prompt string) string {
+	switch {
+	case strings.HasPrefix(prompt, "<cross-session-message"):
+		return TurnOriginPeer
+	case strings.HasPrefix(prompt, "<task-notification>"),
+		strings.HasPrefix(prompt, "<agent-message"):
+		// A background task's result, or a background subagent's hand-back.
+		return TurnOriginTask
+	}
+	return ""
+}
+
+// NextTurnOrigin is the origin a status file carries after a UserPromptSubmit
+// whose own origin is prompt. midTurn is true when the previous file says the
+// session was still running or waiting: then the prompt was queued into a turn
+// already under way, and the turn stays agent-started only if both are.
+func NextTurnOrigin(prev, prompt string, midTurn bool) string {
+	if !midTurn || prompt == "" {
+		return prompt
+	}
+	switch prev {
+	case "":
+		return ""
+	case prompt:
+		return prev
+	}
+	// A mix of a peer message and a task result: the task's, which no role
+	// rests quiet, so the turn's report is not hidden.
+	return TurnOriginTask
 }
 
 // WriteStatusFile atomically writes a status file to the hooks directory.

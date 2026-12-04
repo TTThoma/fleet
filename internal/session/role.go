@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/brizzai/fleet/internal/hooks"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -72,6 +73,28 @@ func RoleNameList() string {
 // answer a permission dialog for the user.
 func (r Role) QuietWhenFinished() bool { return r == RoleWorker }
 
+// QuietAgentTurn reports whether a finished turn that an agent started rests as
+// idle for this role, by the turn's origin (hooks.StatusFile.TurnOrigin).
+//
+// A team lead's peers talk to it all day — status reports, "decision recorded",
+// a worker's hand-back — and each of those turns used to end as an unread
+// finished row, indistinguishable from a reply the user is waiting for. So an
+// orchestrator's or a concierge's turn started by another session's message
+// rests idle. Untagged sessions are unchanged, and a worker is quiet whatever
+// started its turn.
+//
+// A background task reporting back (hooks.TurnOriginTask) is NOT quiet for any
+// role: in a team whose orchestrator is the user's own interface, most of those
+// turns are the result the user asked for ("the docs deploy is live"), measured
+// at 12 of 21 in one such team.
+//
+// Only finished goes quiet. A question asked in such a turn still reads
+// waiting, which is why agents should ask the user with AskUserQuestion rather
+// than in a plain reply.
+func (r Role) QuietAgentTurn(origin string) bool {
+	return (r == RoleOrchestrator || r == RoleConcierge) && origin == hooks.TurnOriginPeer
+}
+
 // taskPattern shapes a task name like a branch name: it is a grouping key and a
 // CLI filter value, so it must be easy to type and never need quoting.
 var taskPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
@@ -137,7 +160,8 @@ func (s *Session) SetTags(t Tags) {
 }
 
 // settleQuietFinished rests a finished turn as idle for a role that keeps its
-// finished turns quiet. Deferred from UpdateStatus, the one place every agent's
+// finished turns quiet, or keeps quiet the turns another agent started
+// (QuietAgentTurn) — unless keepUnread says the user still has something to read. Deferred from UpdateStatus, the one place every agent's
 // status pass goes through, so no branch that picks "finished" can miss it —
 // there are several per agent, and a rule applied at each would drift.
 //
@@ -147,7 +171,12 @@ func (s *Session) SetTags(t Tags) {
 func (s *Session) settleQuietFinished() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.Status == StatusFinished && s.Role.QuietWhenFinished() {
+	if s.Status != StatusFinished {
+		return
+	}
+	quiet := s.Role.QuietWhenFinished() ||
+		(s.Role.QuietAgentTurn(s.hookTurnOrigin) && !s.keepUnread)
+	if quiet {
 		s.Status = StatusIdle
 		s.Acknowledged = true
 	}
