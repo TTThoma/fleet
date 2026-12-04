@@ -73,7 +73,9 @@ func PromptOrigin(prompt string) string {
 	switch {
 	case strings.HasPrefix(prompt, "<cross-session-message"):
 		return TurnOriginPeer
-	case strings.HasPrefix(prompt, "<task-notification>"):
+	case strings.HasPrefix(prompt, "<task-notification>"),
+		strings.HasPrefix(prompt, "<agent-message"):
+		// A background task's result, or a background subagent's hand-back.
 		return TurnOriginTask
 	}
 	return ""
@@ -87,10 +89,10 @@ func NextTurnOrigin(prev, prompt string, midTurn bool) string {
 	if !midTurn || prompt == "" {
 		return prompt
 	}
-	switch {
-	case prev == "":
+	switch prev {
+	case "":
 		return ""
-	case prev == prompt:
+	case prompt:
 		return prev
 	}
 	// A mix of a peer message and a task result: the task's, which no role

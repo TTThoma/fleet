@@ -51,6 +51,7 @@ func TestPromptOrigin(t *testing.T) {
 	for _, tc := range []struct{ prompt, want string }{
 		{`<cross-session-message from="uds:/run/user/1000/cc-socks/1.sock" from-name="orch">hi`, TurnOriginPeer},
 		{"<task-notification>\n<task-id>b1</task-id>", TurnOriginTask},
+		{`<agent-message from="ab63e885dcdadbdd6">\n[Subagent hand-back] report`, TurnOriginTask},
 		{"please read <cross-session-message> docs", ""}, // prefix only
 		{"what needs my decision?", ""},
 		{"", ""},
