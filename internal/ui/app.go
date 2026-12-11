@@ -7451,6 +7451,7 @@ func (h *Home) syncHookStatuses(sessions []*session.Session, resolveRotation boo
 				// /clear or /logout rotation from a session that actually died.
 				Reason:          hs.Reason,
 				PromptSessionID: hs.PromptSessionID,
+				TurnOrigin:      hs.TurnOrigin,
 			}, resolveRotation) {
 				changed = append(changed, s.ID)
 			}

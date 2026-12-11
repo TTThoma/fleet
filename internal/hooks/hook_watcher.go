@@ -33,6 +33,8 @@ type HookStatus struct {
 	Reason string
 	// PromptSessionID: see StatusFile.PromptSessionID.
 	PromptSessionID string
+	// TurnOrigin: see StatusFile.TurnOrigin.
+	TurnOrigin string
 }
 
 // HookWatcher watches ~/.config/fleet/hooks/ for status file changes
@@ -224,6 +226,7 @@ func (w *HookWatcher) processFile(filePath string) {
 		FrontPID:        sf.FrontPID,
 		Reason:          sf.Reason,
 		PromptSessionID: sf.PromptSessionID,
+		TurnOrigin:      sf.TurnOrigin,
 	}
 
 	w.mu.Lock()
