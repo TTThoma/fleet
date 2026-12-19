@@ -50,7 +50,36 @@ func claudeProjectDir(cwd string) (string, error) {
 // Returns "" if inputs are empty or the home dir can't be resolved. The file
 // may not exist (e.g. Codex sessions have no Claude transcript) — callers should
 // treat a missing file as "no transcript".
+//
+// The transcript normally sits in projectPath's project dir, but not always:
+// Claude keeps appending to a conversation's file wherever it already is, even
+// when `--resume` runs from another folder (measured). A session moved to a new
+// folder after its worktree was removed is the case that matters, so when the
+// file isn't where projectPath says, the conversation is looked up by id across
+// every project dir (findClaudeTranscriptByID).
+//
+// Only for a conversation the session already owns. A FOREIGN id — one a hook
+// reported that the session may or may not adopt — goes through
+// claudeTranscriptPathHere instead: a nested `claude -p` some tool ran in
+// another folder has its transcript elsewhere, and finding it there would let
+// the rotation checks judge (and adopt) a conversation they used to ignore.
 func ClaudeTranscriptPath(claudeSessionID, projectPath string) string {
+	path := claudeTranscriptPathHere(claudeSessionID, projectPath)
+	if path == "" {
+		return ""
+	}
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	if found := findClaudeTranscriptByID(claudeSessionID); found != "" {
+		return found
+	}
+	return path
+}
+
+// claudeTranscriptPathHere is where Claude writes claudeSessionID's transcript
+// when it runs in projectPath — the folder-derived path, never a search.
+func claudeTranscriptPathHere(claudeSessionID, projectPath string) string {
 	if claudeSessionID == "" || projectPath == "" {
 		return ""
 	}
@@ -59,6 +88,73 @@ func ClaudeTranscriptPath(claudeSessionID, projectPath string) string {
 		return ""
 	}
 	return filepath.Join(dir, claudeSessionID+".jsonl")
+}
+
+// transcriptByID caches findClaudeTranscriptByID. A hit is re-checked with one
+// stat per use; a miss is trusted for transcriptMissTTL, because the status
+// worker asks every ~500ms for sessions that legitimately have no transcript
+// yet (a Claude that was never prompted), and each miss is a full dir walk.
+var (
+	transcriptByIDMu sync.Mutex
+	transcriptByID   = map[string]transcriptLookup{}
+)
+
+type transcriptLookup struct {
+	path    string
+	checked time.Time
+}
+
+const transcriptMissTTL = 10 * time.Second
+
+// findClaudeTranscriptByID returns the newest `<id>.jsonl` under any of
+// ~/.claude/projects/*, or "". Newest, because a fork into another folder
+// stages a frozen copy of its parent's transcript under the parent's id, and
+// the copy Claude is still writing is the one that moves.
+func findClaudeTranscriptByID(claudeSessionID string) string {
+	if claudeSessionID == "" || strings.ContainsAny(claudeSessionID, `/\`) {
+		return ""
+	}
+	transcriptByIDMu.Lock()
+	cached, ok := transcriptByID[claudeSessionID]
+	transcriptByIDMu.Unlock()
+	if ok {
+		if cached.path != "" {
+			if _, err := os.Stat(cached.path); err == nil {
+				return cached.path
+			}
+		} else if time.Since(cached.checked) < transcriptMissTTL {
+			return ""
+		}
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	root := filepath.Join(home, ".claude", "projects")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return ""
+	}
+	var best string
+	var bestMod time.Time
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		p := filepath.Join(root, e.Name(), claudeSessionID+".jsonl")
+		fi, err := os.Stat(p)
+		if err != nil || fi.IsDir() {
+			continue
+		}
+		if best == "" || fi.ModTime().After(bestMod) {
+			best, bestMod = p, fi.ModTime()
+		}
+	}
+	transcriptByIDMu.Lock()
+	transcriptByID[claudeSessionID] = transcriptLookup{path: best, checked: time.Now()}
+	transcriptByIDMu.Unlock()
+	return best
 }
 
 // ReadClaudeSessionName reads Claude's best title for a session from its JSONL
@@ -72,11 +168,10 @@ func ReadClaudeSessionName(claudeSessionID, projectPath string) string {
 		return ""
 	}
 
-	projectDir, err := claudeProjectDir(projectPath)
-	if err != nil {
+	jsonlPath := ClaudeTranscriptPath(claudeSessionID, projectPath)
+	if jsonlPath == "" {
 		return ""
 	}
-	jsonlPath := filepath.Join(projectDir, claudeSessionID+".jsonl")
 
 	titleScanMu.Lock()
 	defer titleScanMu.Unlock()
@@ -272,15 +367,16 @@ func CopyClaudeForkTranscript(parentSessionID, parentProjectPath, destProjectPat
 		return errors.New("parent session id is empty")
 	}
 
-	srcDir, err := claudeProjectDir(parentProjectPath)
-	if err != nil {
-		return fmt.Errorf("resolve parent project dir: %w", err)
+	// By id, not only by folder: a parent moved to a new folder still has its
+	// transcript where it was first written.
+	srcPath := ClaudeTranscriptPath(parentSessionID, parentProjectPath)
+	if srcPath == "" {
+		return errors.New("resolve parent transcript: empty project path")
 	}
 	dstDir, err := claudeProjectDir(destProjectPath)
 	if err != nil {
 		return fmt.Errorf("resolve dest project dir: %w", err)
 	}
-	srcPath := filepath.Join(srcDir, parentSessionID+".jsonl")
 	dstPath := filepath.Join(dstDir, parentSessionID+".jsonl")
 
 	src, err := os.Open(srcPath)
@@ -364,7 +460,10 @@ func sessionRotationVerdict(projectPath, ownerSessionID, newSessionID string) ro
 	if projectPath == "" || ownerSessionID == "" || newSessionID == "" {
 		return rotationNo
 	}
-	newPath := ClaudeTranscriptPath(newSessionID, projectPath)
+	// The foreign id only where it would be if it ran here (see ClaudeTranscriptPath);
+	// the owner's wherever it is, since a session moved to a new folder keeps
+	// writing its conversation under the old one.
+	newPath := claudeTranscriptPathHere(newSessionID, projectPath)
 	ownerPath := ClaudeTranscriptPath(ownerSessionID, projectPath)
 
 	// Primary: deterministic parent link (continue/resume/fork).
@@ -423,7 +522,7 @@ func ownerConversationAbandoned(projectPath, ownerSessionID, newSessionID string
 		return false
 	}
 	ownerLast := lastTranscriptTimestamp(ClaudeTranscriptPath(ownerSessionID, projectPath))
-	newLast := lastTranscriptTimestamp(ClaudeTranscriptPath(newSessionID, projectPath))
+	newLast := lastTranscriptTimestamp(claudeTranscriptPathHere(newSessionID, projectPath))
 	// An unreadable transcript on either side is not evidence of anything.
 	if ownerLast.IsZero() || newLast.IsZero() {
 		return false

@@ -214,6 +214,9 @@ func deliver(storage *session.StateDB, row *session.SessionRow, message string, 
 		if err := accountGoneErr(row); err != nil {
 			return err
 		}
+		if err := dirGoneErr(row); err != nil {
+			return err
+		}
 		s.InitialPrompt = message
 		if err := s.Restart(); err != nil {
 			return fmt.Errorf("failed to wake suspended session %q: %w", row.Title, err)
@@ -311,6 +314,18 @@ func accountGoneErr(row *session.SessionRow) error {
 	return fmt.Errorf("session %q is pinned to Claude account %s, which is no longer configured — relaunching it "+
 		"would run on your default login instead. In the fleet TUI, press r on it (fleet moves it to a usable "+
 		"account) or use . → Move to Account…", row.Title, row.Account)
+}
+
+// dirGoneErr refuses a relaunch whose session folder no longer exists — a
+// worktree removed after its PR merged. Restart refuses it too
+// (session.ErrProjectDirMissing); this says what to do about it. Choosing the
+// new folder lives in the TUI, which can show the guess and complete the path.
+func dirGoneErr(row *session.SessionRow) error {
+	if !session.ProjectDirMissing(row.ProjectPath) {
+		return nil
+	}
+	return fmt.Errorf("session %q ran in %s, which no longer exists — relaunching it there would start it in "+
+		"your home folder instead. In the fleet TUI, press r on it to pick the folder it should run in", row.Title, row.ProjectPath)
 }
 
 // persistRelaunch records what a relaunch (Restart or RespawnClaude) changed

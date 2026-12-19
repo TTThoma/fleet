@@ -565,6 +565,9 @@ func prepareLaunch(ob *control.Observation, fresh bool) error {
 	if err := accountGoneErr(ob.Row); err != nil {
 		return err
 	}
+	if err := dirGoneErr(ob.Row); err != nil {
+		return err
+	}
 	s := ob.Session
 	if fresh {
 		// Memory only: persistRelaunch writes the empty id once the launch has

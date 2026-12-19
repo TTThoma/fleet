@@ -193,9 +193,10 @@ type (
 	focusTickMsg         time.Time
 	slotAssignTimeoutMsg struct{}
 	reloadAllResultMsg   struct {
-		restarted int
-		skipped   int
-		errors    []string
+		restarted  int
+		skipped    int
+		errors     []string
+		dirMissing []string // titles refused because their folder is gone
 	}
 	// bootstrapDoneMsg fires when the initial parallel git/origin probe
 	// finishes (or hits its deadline). It dismisses the boot splash and
@@ -1395,6 +1396,19 @@ func (h *Home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return h.handlePendingDeleteExpire(msg)
 
 	case sessionRestartMsg:
+		if isDirMissing(msg.err) {
+			// Refused before anything was touched, so there is nothing to persist —
+			// except a resume, which showed the row starting optimistically.
+			if h.attachAfterResumeID == msg.id {
+				h.attachAfterResumeID = ""
+				if s, ok := h.sessionByID[msg.id]; ok && s.GetStatus() == session.StatusStarting {
+					h.recordStatus(s.ID, s.GetStatus(), session.StatusSuspended)
+					s.SetStatus(session.StatusSuspended)
+					h.rebuildFlatItems()
+				}
+			}
+			return h, h.offerRelocation(msg.id)
+		}
 		if msg.err != nil {
 			h.setError("restart_failed", fmt.Errorf("restart failed: %w", msg.err))
 		}
@@ -1533,6 +1547,13 @@ func (h *Home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.logAction("context menu: "+msg.id, "", true)
 		return h.dispatchCommand(msg.id)
 
+	case relocateGuessMsg:
+		h.handleRelocateGuess(msg)
+		return h, nil
+
+	case sessionRelocateMsg:
+		return h, h.handleSessionRelocate(msg)
+
 	case reloadAllResultMsg:
 		for _, s := range h.sessions {
 			if err := h.storage.UpdateStatus(s.ID, string(s.GetStatus())); err != nil {
@@ -1551,6 +1572,11 @@ func (h *Home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(msg.errors) > 0 {
 			h.setError("reload_all_failed", fmt.Errorf("reloaded %d sessions, %d failed: %s",
 				msg.restarted, len(msg.errors), strings.Join(msg.errors, ", ")))
+		} else if len(msg.dirMissing) > 0 {
+			// One picker per session would be a queue of dialogs nobody asked for;
+			// name them instead, and r on each opens its picker.
+			h.setError("reload_all_dir_missing", fmt.Errorf("reloaded %d sessions; %d need a new folder (theirs is gone) — press r on them: %s",
+				msg.restarted, len(msg.dirMissing), strings.Join(msg.dirMissing, ", ")))
 		} else if msg.restarted > 0 {
 			h.setInfo(fmt.Sprintf("Reloaded %d sessions (%d skipped)", msg.restarted, msg.skipped))
 		}
@@ -10336,9 +10362,10 @@ func (h *Home) reloadAll() tea.Cmd {
 
 	return func() tea.Msg {
 		var (
-			mu     sync.Mutex
-			errors []string
-			wg     sync.WaitGroup
+			mu         sync.Mutex
+			errors     []string
+			dirMissing []string
+			wg         sync.WaitGroup
 		)
 
 		for _, t := range targets {
@@ -10351,7 +10378,11 @@ func (h *Home) reloadAll() tea.Cmd {
 				} else {
 					err = s.Restart()
 				}
-				if err != nil {
+				if isDirMissing(err) {
+					mu.Lock()
+					dirMissing = append(dirMissing, title)
+					mu.Unlock()
+				} else if err != nil {
 					mu.Lock()
 					errors = append(errors, title)
 					mu.Unlock()
@@ -10363,9 +10394,10 @@ func (h *Home) reloadAll() tea.Cmd {
 		wg.Wait()
 
 		return reloadAllResultMsg{
-			restarted: len(targets) - len(errors),
-			skipped:   skipped,
-			errors:    errors,
+			restarted:  len(targets) - len(errors) - len(dirMissing),
+			skipped:    skipped,
+			errors:     errors,
+			dirMissing: dirMissing,
 		}
 	}
 }
