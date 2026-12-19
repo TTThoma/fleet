@@ -13,6 +13,7 @@ import (
 	"github.com/brizzai/fleet/internal/agent"
 	"github.com/brizzai/fleet/internal/claudeaccount"
 	"github.com/brizzai/fleet/internal/session"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // sessionCreateMsg is sent when the user confirms creating a new session.
@@ -113,6 +114,21 @@ type NewSessionDialog struct {
 	suggestions      []string
 	suggestionCursor int
 	lastInput        string // track input changes for recomputing suggestions
+
+	// Relocate mode (ShowRelocate): the same path picker, asking where an
+	// existing session should run now that its folder is gone. Enter emits
+	// sessionRelocateMsg instead of creating a session. Empty relocateID is
+	// the ordinary new-session mode.
+	relocateID    string
+	relocateTitle string
+	missingPath   string
+}
+
+// sessionRelocateMsg is sent when the user picks a new folder for a session
+// whose own folder no longer exists.
+type sessionRelocateMsg struct {
+	id   string
+	path string
 }
 
 // NewNewSessionDialog creates a new session dialog.
@@ -136,7 +152,29 @@ func (d *NewSessionDialog) Show() {
 	d.suggestions = nil
 	d.suggestionCursor = 0
 	d.lastInput = ""
+	d.relocateID, d.relocateTitle, d.missingPath = "", "", ""
 	d.pathInput.Focus()
+}
+
+// ShowRelocate opens the picker for a session whose folder is gone, prefilled
+// with guess (may be empty) and its completions already listed.
+func (d *NewSessionDialog) ShowRelocate(id, title, missing, guess string) {
+	d.Show()
+	d.relocateID, d.relocateTitle, d.missingPath = id, title, missing
+	if guess != "" {
+		d.pathInput.SetValue(shortenHome(guess))
+		d.pathInput.CursorEnd()
+		d.lastInput = d.pathInput.Value()
+		d.computeSuggestions()
+	}
+}
+
+// RelocatingID is the session the open picker is relocating, or "".
+func (d *NewSessionDialog) RelocatingID() string {
+	if !d.visible {
+		return ""
+	}
+	return d.relocateID
 }
 
 // Hide hides the dialog.
@@ -180,6 +218,12 @@ func (d *NewSessionDialog) Update(msg tea.Msg) (*NewSessionDialog, tea.Cmd) {
 			if err != nil || !info.IsDir() {
 				d.err = "Directory does not exist"
 				return d, nil
+			}
+
+			if d.relocateID != "" {
+				id := d.relocateID
+				d.Hide()
+				return d, func() tea.Msg { return sessionRelocateMsg{id: id, path: path} }
 			}
 
 			title := filepath.Base(path)
@@ -284,24 +328,53 @@ func (d *NewSessionDialog) computeSuggestions() {
 
 // shortenSuggestions replaces home dir prefix with ~ for display.
 func (d *NewSessionDialog) shortenSuggestions() {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
 	for i, s := range d.suggestions {
-		if strings.HasPrefix(s, home+"/") {
-			d.suggestions[i] = "~" + s[len(home):]
-		}
+		d.suggestions[i] = shortenHome(s)
 	}
+}
+
+// shortenHome writes a path under the home directory as ~/….
+func shortenHome(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == home {
+		return "~"
+	}
+	if strings.HasPrefix(p, home+"/") {
+		return "~" + p[len(home):]
+	}
+	return p
 }
 
 // View renders the dialog.
 func (d *NewSessionDialog) View() string {
 	var b strings.Builder
 
-	b.WriteString(TitleStyle.Render("New Session"))
-	b.WriteString("\n\n")
-	b.WriteString(DimStyle.Render("Project directory:"))
+	dialogWidth := d.width - 4
+	if dialogWidth > 64 {
+		dialogWidth = 64
+	}
+	if dialogWidth < 30 {
+		dialogWidth = 30
+	}
+	// Width counts the border and the 2-column padding on each side.
+	textW := dialogWidth - 6
+
+	if d.relocateID != "" {
+		b.WriteString(TitleStyle.Render("Folder Is Gone"))
+		b.WriteString("\n\n")
+		b.WriteString(ansi.Truncate(d.relocateTitle, textW, "…"))
+		b.WriteString("\n")
+		b.WriteString(DimStyle.Render(ansi.Truncate("was in "+shortenHome(d.missingPath), textW, "…")))
+		b.WriteString("\n\n")
+		b.WriteString(DimStyle.Render("Run it in:"))
+	} else {
+		b.WriteString(TitleStyle.Render("New Session"))
+		b.WriteString("\n\n")
+		b.WriteString(DimStyle.Render("Project directory:"))
+	}
 	b.WriteString("\n")
 	b.WriteString(d.pathInput.View())
 	b.WriteString("\n")
@@ -325,15 +398,10 @@ func (d *NewSessionDialog) View() string {
 	}
 
 	b.WriteString("\n")
-	b.WriteString(DimStyle.Render("tab: complete  enter: create  esc: cancel"))
-
-	// Center the dialog.
-	dialogWidth := d.width - 4
-	if dialogWidth > 64 {
-		dialogWidth = 64
-	}
-	if dialogWidth < 30 {
-		dialogWidth = 30
+	if d.relocateID != "" {
+		b.WriteString(DimStyle.Render("tab: complete  enter: move + restart  esc: cancel"))
+	} else {
+		b.WriteString(DimStyle.Render("tab: complete  enter: create  esc: cancel"))
 	}
 
 	box := DialogStyle.Width(dialogWidth).Render(b.String())

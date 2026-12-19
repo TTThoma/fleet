@@ -431,6 +431,10 @@ func (s *Session) sessionEnv() []string {
 // Start launches the Claude Code session in tmux.
 func (s *Session) Start() error {
 	debuglog.Logger.Info("session start", "id", s.ID, "title", s.Title, "path", s.ProjectPath)
+	if err := s.checkProjectDir(); err != nil {
+		debuglog.Logger.Warn("session start refused", "id", s.ID, "title", s.Title, "err", err)
+		return err
+	}
 	s.mu.Lock()
 	s.Status = StatusStarting
 	s.launchResumed = s.launchWillResumeLocked()
@@ -1160,6 +1164,11 @@ func (s *Session) negCacheRotation(owner, foreign string, foreignPID int) {
 // Restart kills and recreates the tmux session with the same config.
 func (s *Session) Restart() error {
 	debuglog.Logger.Info("session restart", "id", s.ID, "title", s.Title)
+	// First, before the kill: a refused restart must leave the session as it was.
+	if err := s.checkProjectDir(); err != nil {
+		debuglog.Logger.Warn("session restart refused", "id", s.ID, "title", s.Title, "err", err)
+		return err
+	}
 	s.beginRelaunch()
 	defer s.endRelaunch()
 	// Resolve the id to resume BEFORE clearHookState() wipes the rejection state it
@@ -1183,7 +1192,7 @@ func (s *Session) Restart() error {
 
 	// Recreate tmux session with same config. Mutate s.tmuxSession under
 	// s.mu so concurrent triggerCrashDump readers see a consistent pointer.
-	newTmux := tmux.NewSession(s.Title, s.ProjectPath)
+	newTmux := tmux.NewSession(s.Title, s.GetProjectPath())
 	s.mu.Lock()
 	s.tmuxSession = newTmux
 	s.TmuxSessionName = newTmux.Name
@@ -1267,6 +1276,13 @@ func (s *Session) adoptResolvedLaunchID(why string) {
 func (s *Session) RespawnClaude() error {
 	resuming := s.ClaudeSessionID != ""
 	debuglog.Logger.Info("session respawn", "id", s.ID, "title", s.Title, "resuming", resuming)
+	// respawn-pane -k kills the agent first and relaunches in the pane's start
+	// directory, which tmux replaces with $HOME when it is gone — so refuse
+	// before anything is killed.
+	if err := s.checkProjectDir(); err != nil {
+		debuglog.Logger.Warn("session respawn refused", "id", s.ID, "title", s.Title, "err", err)
+		return err
+	}
 	s.beginRelaunch()
 	defer s.endRelaunch()
 	// Same ordering constraint as Restart: resolve before the state is cleared.

@@ -561,6 +561,21 @@ func (s *StateDB) UpdateAccount(id, account string) error {
 	return err
 }
 
+// UpdateProjectPath moves a session to another folder — after its own was
+// removed and the user picked a new one. A per-column UPDATE, like UpdateTags,
+// so it never races a full-row rewrite.
+func (s *StateDB) UpdateProjectPath(id, path string) error {
+	res, err := s.db.Exec("UPDATE sessions SET project_path = ? WHERE id = ?", path, id)
+	if err != nil {
+		debuglog.Logger.Error("failed to update session project path", "id", id, "error", err)
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return fmt.Errorf("session %s not found", id)
+	}
+	return nil
+}
+
 // UpdateTags sets a session's role, specialty and task in one write. The only
 // writer of those columns after creation, used by both `fleet tag` and the
 // TUI — a per-column UPDATE, so it never races a full-row rewrite.
